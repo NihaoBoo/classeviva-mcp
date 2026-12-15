@@ -175,6 +175,7 @@ class _ClassroomAPI:
         self.remaining = MAX_API_PAGES
         self.incomplete = False
         self.auth_failed = False
+        self.scope_missing = False
 
     async def pages(
         self, path: str, key: str, **query: str
@@ -192,6 +193,8 @@ class _ClassroomAPI:
                 ) as response:
                     if response.status_code == 401:
                         self.auth_failed = True
+                    elif response.status_code == 403:
+                        self.scope_missing = True
                     response.raise_for_status()
                     data = json.loads(await _read_limited(response, MAX_ICAL_BYTES))
                 if not isinstance(data, dict):
@@ -229,13 +232,35 @@ class _ClassroomAPI:
             if materials:
                 async for entry in self.pages(f"courses/{course_id}/courseWorkMaterials", "courseWorkMaterial"):
                     yield course_id, course_name, "material", entry
-            if self.auth_failed or not self.remaining:
+            if self.auth_failed or self.scope_missing or not self.remaining:
+                self.incomplete = True
+                return
+
+    async def announcements(self) -> AsyncIterator[tuple[str, str, dict[str, Any]]]:
+        async for course in self.pages("courses", "courses", courseStates="ACTIVE"):
+            course_id = str(course.get("id", ""))
+            if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", course_id):
+                self.incomplete = True
+                continue
+            course_name = str(course.get("name") or "Classroom")[:200]
+            async for entry in self.pages(
+                f"courses/{course_id}/announcements",
+                "announcements",
+                announcementStates="PUBLISHED",
+            ):
+                yield course_id, course_name, entry
+            if self.auth_failed or self.scope_missing or not self.remaining:
                 self.incomplete = True
                 return
 
     def warnings(self) -> list[str]:
         if self.auth_failed:
             return ["Google Classroom: verifica incompleta; riconnetti l'account con `classroom login`."]
+        if self.scope_missing:
+            return [
+                "Google Classroom: gli annunci dello Stream richiedono `classeviva-mcp classroom logout` "
+                "seguito da `classeviva-mcp classroom login`."
+            ]
         if self.incomplete:
             return ["Google Classroom: verifica incompleta; alcune pagine o corsi non sono stati verificati."]
         return []
@@ -339,6 +364,63 @@ async def fetch_classroom_materials(access_token: str) -> tuple[list[dict[str, A
         except TimeoutError:
             api.incomplete = True
     return list(items.values()), api.warnings()
+
+
+async def fetch_classroom_announcements(
+    access_token: str,
+    query: str = "",
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Fetches Stream announcements from active Google Classroom courses (metadata + text)."""
+    items: list[dict[str, Any]] = []
+    q = (query or "").strip().casefold()
+    async with build_async_client(timeout=8.0, follow_redirects=False) as client:
+        api = _ClassroomAPI(client, access_token)
+        try:
+            async with asyncio.timeout(MAX_API_SECONDS):
+                async for course_id, subject, entry in api.announcements():
+                    ann_id = str(entry.get("id") or "").strip()
+                    if not ann_id:
+                        api.incomplete = True
+                        continue
+                    text = str(entry.get("text") or "").strip()[:MAX_FIELD_CHARS]
+                    date_str = str(entry.get("updateTime") or entry.get("creationTime") or "")[:10]
+                    link = _google_link(entry.get("alternateLink"))
+                    attachments: list[dict[str, str]] = []
+                    raw_mats = entry.get("materials") or []
+                    if isinstance(raw_mats, list):
+                        for mat in raw_mats:
+                            if not isinstance(mat, dict):
+                                continue
+                            drive_wrap = mat.get("driveFile")
+                            drive = drive_wrap.get("driveFile") if isinstance(drive_wrap, dict) else None
+                            target = next(
+                                (p for p in (drive, mat.get("link"), mat.get("youtubeVideo")) if isinstance(p, dict)),
+                                {},
+                            )
+                            att_title = str(target.get("title") or "").strip()[:240]
+                            att_url = _google_link(target.get("alternateLink") or target.get("url"))
+                            if att_title or att_url:
+                                attachments.append({
+                                    **({"title": att_title} if att_title else {}),
+                                    **({"url": att_url} if att_url else {}),
+                                })
+                    if q:
+                        haystack = " ".join([subject, text, *(a.get("title", "") for a in attachments)]).casefold()
+                        if q not in haystack:
+                            continue
+                    items.append({
+                        "id": f"classroom_ann:{course_id}:{ann_id}",
+                        "source": "classroom_announcement",
+                        "subject": subject,
+                        "text": text,
+                        "date": date_str,
+                        **({"url": link} if link else {}),
+                        **({"attachments": attachments} if attachments else {}),
+                    })
+        except TimeoutError:
+            api.incomplete = True
+    items.sort(key=lambda it: (it["date"], it["id"]), reverse=True)
+    return items, api.warnings()
 
 
 async def fetch_classroom_ical_tasks(

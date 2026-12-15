@@ -4,6 +4,31 @@ Tutte le modifiche rilevanti sono documentate in questo file.
 Il formato segue [Keep a Changelog](https://keepachangelog.com/it/1.1.0/) e il
 progetto adotta [Semantic Versioning](https://semver.org/lang/it/).
 
+## [1.7.0] - 2026-12-15
+
+### Added
+
+- **CLI diretta completa dal terminale** (output JSON standard o `--compact` su una riga):
+  `today`, `agenda`, `homework`, `lessons`, `grades`, `absences`, `notices`,
+  `materials`, `announcements` e `snapshot`.
+- **`wipe`**: cancella credenziali, token OAuth, sessione, cache e dati locali
+  dal disco e dal Keyring (con `--remove-downloads` opzionale per i `client_secret*.json`),
+  pensato per PC scolastici o condivisi.
+- **Annunci dello Stream di Google Classroom**: nuovo tool MCP
+  `get_classroom_announcements`, comando CLI `announcements` e scope in sola lettura
+  `classroom.announcements.readonly`.
+- **Setup Google Classroom guidato**: `classroom setup` apre le pagine Google Cloud
+  necessarie, mentre `classroom login --shred-file` cerca automaticamente
+  `client_secret*.json` in Download e lo rimuove dopo aver salvato il grant nel Keyring.
+- File [`llms.txt`](llms.txt) per l'indicizzazione sintetica da parte di client e agenti AI.
+
+### Changed
+
+- [Guida Classroom](docs/classroom.md) aggiornata per Google Auth Platform e per gli
+  account scolastici con OAuth bloccato dall'amministratore.
+- [README](README.md) aggiornato con copertura MCP + CLI, limiti dichiarati in modo
+  esplicito e sezioni espandibili (`<details>`) per tool, comandi e sicurezza.
+
 ## [1.6.0]
 
 ### Added

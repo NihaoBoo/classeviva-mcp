@@ -1,0 +1,35 @@
+# ClasseViva MCP
+
+> Independent local MCP server and CLI for Spaggiari ClasseViva (Italian school register) and Google Classroom. MIT-licensed, single-account, zero telemetry, read-only toward school data.
+
+## Install & Setup
+
+- Install via `uv`: `uv tool install classeviva-mcp` (provides `classeviva-mcp` and `classeviva`)
+- Authenticate ClasseViva in terminal: `classeviva-mcp login`
+- Print client MCP config (`generic`, `opencode`, `vscode`, `codex`, `claude-code`): `classeviva-mcp config --client <client>`
+- Optional Google Classroom OAuth (read-only PKCE): `classeviva-mcp classroom setup` then `classeviva-mcp classroom login --shred-file`
+- Fallback if school Workspace blocks OAuth: `classeviva-mcp set-classroom-url` (iCal due dates only)
+
+## Capabilities
+
+- **MCP tools (22 total; 3 in `CLASSEVIVA_READ_ONLY_MODE`):**
+  - Always enabled: `get_today_context`, `list_notices`, `read_notice_pdf`
+  - Personal mode: `update_student_context`, `save_class_timetable`, `get_homework`, `get_agenda`, `get_lessons`, `get_grades`, `calculate_grade_target`, `get_absences`, `get_snapshot`, `list_didactics`, `search_materials`, `get_classroom_announcements`, `read_didactics_item`, `download_didactics_item`, `prepare_attachment`, `get_calendar`, `get_notes`, `get_documents`, `get_schoolbooks`
+- **MCP prompts (6):** `setup`, `daily_brief`, `recovery_plan`, `notices_brief`, `recap-settimanale`, `piano-recupero-materie`
+- **CLI commands (`--compact` JSON):** `today`, `agenda`, `homework`, `lessons`, `grades`, `absences`, `notices`, `materials`, `announcements`, `snapshot`, plus `login`, `config`, `doctor`, `logout [--purge]`, `wipe [--remove-downloads]`, `classroom {setup,login,logout}`, `set-classroom-url`, `serve`, `remote-setup`, `remote-revoke`
+
+## Security & Boundaries
+
+- Credentials stay in the OS keyring (or Windows DPAPI fallback) and are never returned to the AI model.
+- `read_notice_pdf` never marks an unread notice as read unless `allow_mark_as_read=True` is explicitly passed after user confirmation.
+- Google Classroom integration is strictly read-only (`courses.readonly`, `coursework.me.readonly`, `courseworkmaterials.readonly`, `announcements.readonly`) and never downloads Google Drive files.
+- `classeviva-mcp` is read-only for school workflows: it cannot justify absences, submit homework, or send messages.
+
+## Documentation
+
+- [README.md](README.md): overview, quick start, transparent limits, expandable reference
+- [docs/clients.md](docs/clients.md): client setup, remote HTTPS OAuth (`streamable-http`), Discord DM bridge contract
+- [docs/classroom.md](docs/classroom.md): Google Cloud OAuth setup and school domain troubleshooting
+- [PRIVACY.md](PRIVACY.md): local storage layout and data retention
+- [SECURITY.md](SECURITY.md): threat model, SSRF allowlists, TLS/proxy handling
+- [CHANGELOG.md](CHANGELOG.md): release history

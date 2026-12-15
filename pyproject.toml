@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "classeviva-mcp"
-version = "1.6.0"
-description = "Server MCP per il registro elettronico Spaggiari ClasseViva e Google Classroom"
+version = "1.7.0"
+description = "Server MCP e CLI locale per Spaggiari ClasseViva e Google Classroom"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE.md"]
 requires-python = ">=3.11"
 authors = [{ name = "classeviva-mcp contributors" }]
-keywords = ["mcp", "classeviva", "spaggiari", "scuola", "google-classroom", "model-context-protocol", "registro-elettronico"]
+keywords = ["mcp", "cli", "classeviva", "spaggiari", "scuola", "google-classroom", "model-context-protocol", "registro-elettronico"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Environment :: Console",
@@ -50,6 +50,7 @@ dev = [
 
 [project.scripts]
 classeviva-mcp = "classeviva_mcp.__main__:main"
+classeviva = "classeviva_mcp.__main__:main"
 
 [project.urls]
 Homepage = "https://github.com/NihaoBoo/classeviva-mcp"

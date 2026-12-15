@@ -486,6 +486,52 @@ class CredentialStore:
                 "Rimozione locale incompleta: " + ", ".join(errors)
             )
 
+    def wipe_all(self) -> dict[str, Any]:
+        """Completely erases all Keyring entries and removes the entire local data directory."""
+        errors: list[str] = []
+        try:
+            self.clear(purge_all=True)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+        for p_svc, p_key in ((f"{SERVICE_NAME}-probe", "probe"),):
+            try:
+                if keyring.get_password(p_svc, p_key) is not None:
+                    keyring.delete_password(p_svc, p_key)
+            except NoKeyringError:
+                pass
+            except Exception:
+                errors.append(p_svc)
+        for gen_file in (self.auth_generation_file, self.classroom_generation_file):
+            try:
+                gen_file.unlink(missing_ok=True)
+            except OSError:
+                errors.append(gen_file.name)
+        if self.data_dir.exists():
+            try:
+                shutil.rmtree(self.data_dir)
+            except OSError:
+                errors.append(self.data_dir.name)
+        remaining = 0
+        for key in (
+            _ACCOUNT_KEY,
+            *_LEGACY_ACCOUNT_KEYS,
+            "classroom_ical_url",
+            "google_access_token",
+            "classroom_oauth",
+        ):
+            try:
+                if keyring.get_password(SERVICE_NAME, key) is not None:
+                    remaining += 1
+            except NoKeyringError:
+                break
+            except Exception:
+                remaining += 1
+        return {
+            "keyring_remaining": remaining,
+            "data_dir_removed": not self.data_dir.exists(),
+            "errors": errors,
+        }
+
     # --- MCP HTTP token ---
 
     def save_mcp_token(self, token: str) -> Path:
@@ -606,3 +652,27 @@ class CredentialStore:
         finally:
             if os.path.exists(tmp_name):
                 os.unlink(tmp_name)
+
+
+def find_google_desktop_secret_files(search_dir: Path | None = None) -> list[Path]:
+    """Finds valid Google OAuth Desktop app client_secret JSON files in Downloads (newest first)."""
+    directory = search_dir or (Path.home() / "Downloads")
+    if not directory.is_dir():
+        return []
+    matches: list[tuple[float, Path]] = []
+    for candidate in directory.glob("client_secret*.json"):
+        try:
+            if not candidate.is_file() or candidate.stat().st_size > 32_768:
+                continue
+            data = json.loads(candidate.read_bytes().decode("utf-8"))
+            installed = data.get("installed")
+            if (
+                isinstance(installed, dict)
+                and isinstance(installed.get("client_id"), str)
+                and installed["client_id"].endswith(".apps.googleusercontent.com")
+            ):
+                matches.append((candidate.stat().st_mtime, candidate))
+        except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+            continue
+    matches.sort(key=lambda item: item[0], reverse=True)
+    return [path for _, path in matches]

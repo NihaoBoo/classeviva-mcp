@@ -125,3 +125,92 @@ def test_google_grant_never_uses_the_plaintext_opt_in(tmp_path: Path, monkeypatc
     with pytest.raises(RuntimeError, match="Archivio sicuro"):
         store.save_classroom_grant({"refresh_token": "synthetic-refresh"})
     assert not list(tmp_path.iterdir())
+
+
+def test_scope_allowed_accepts_google_student_submissions_alias() -> None:
+    valid_3 = " ".join([
+        "https://www.googleapis.com/auth/classroom.courses.readonly",
+        "https://www.googleapis.com/auth/classroom.student-submissions.me.readonly",
+        "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly",
+    ])
+    assert classroom_auth._scope_allowed({"scope": valid_3}, required=True)
+
+    valid_4 = valid_3 + " https://www.googleapis.com/auth/classroom.announcements.readonly"
+    assert classroom_auth._scope_allowed({"scope": valid_4}, required=True)
+
+    extra_scope = valid_4 + " https://www.googleapis.com/auth/drive.readonly"
+    assert not classroom_auth._scope_allowed({"scope": extra_scope}, required=True)
+
+    missing_scope = "https://www.googleapis.com/auth/classroom.courses.readonly"
+    assert not classroom_auth._scope_allowed({"scope": missing_scope}, required=True)
+
+
+@pytest.mark.asyncio
+async def test_fetch_classroom_announcements_and_403_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    from classeviva_mcp import classroom_ical
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/courses"):
+            return httpx.Response(200, json={"courses": [{"id": "c1", "name": "5AI Sistemi"}]})
+        if request.url.path.endswith("/courses/c1/announcements"):
+            return httpx.Response(200, json={"announcements": [{
+                "id": "a1",
+                "text": "Verifica Unita 2 venerdi",
+                "creationTime": "2026-12-10T10:00:00Z",
+                "alternateLink": "https://classroom.google.com/c/abc/p/a1",
+            }]})
+        return httpx.Response(404)
+
+    monkeypatch.setattr(classroom_ical, "build_async_client", lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler), **kw
+    ))
+    items, warnings = await classroom_ical.fetch_classroom_announcements("tok", query="Unita 2")
+    assert len(items) == 1
+    assert items[0]["subject"] == "5AI Sistemi"
+    assert "Verifica Unita 2" in items[0]["text"]
+    assert warnings == []
+
+    def handler_403(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v1/courses"):
+            return httpx.Response(200, json={"courses": [{"id": "c1", "name": "5AI Sistemi"}]})
+        return httpx.Response(403)
+
+    monkeypatch.setattr(classroom_ical, "build_async_client", lambda **kw: httpx.AsyncClient(
+        transport=httpx.MockTransport(handler_403), **kw
+    ))
+    items2, warnings2 = await classroom_ical.fetch_classroom_announcements("tok")
+    assert items2 == []
+    assert any("classroom logout" in w for w in warnings2)
+
+
+def test_wipe_all_and_secret_autodiscovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from classeviva_mcp import __main__ as cli_main
+    from classeviva_mcp.credentials import find_google_desktop_secret_files
+
+    vault: dict[tuple[str, str], str] = {}
+    monkeypatch.setattr(keyring, "get_password", lambda service, key: vault.get((service, key)))
+    monkeypatch.setattr(keyring, "set_password", lambda service, key, value: vault.__setitem__((service, key), value))
+    monkeypatch.setattr(keyring, "delete_password", lambda service, key: vault.pop((service, key)))
+
+    data_dir = tmp_path / "appdata"
+    store = CredentialStore(data_dir)
+    store.save_classroom_grant({"client_id": "x.apps.googleusercontent.com", "refresh_token": "r"})
+    assert data_dir.exists()
+    res = store.wipe_all()
+    assert res["keyring_remaining"] == 0
+    assert res["data_dir_removed"] is True
+    assert not data_dir.exists()
+
+    dl = tmp_path / "dl"
+    dl.mkdir()
+    (dl / "client_secret_bad.json").write_text('{"web": {"client_id": "other"}}', encoding="utf-8")
+    good = dl / "client_secret_123.apps.googleusercontent.com.json"
+    good.write_text('{"installed": {"client_id": "123.apps.googleusercontent.com"}}', encoding="utf-8")
+    assert find_google_desktop_secret_files(dl) == [good]
+
+    parser = cli_main.build_parser()
+    assert parser.parse_args(["today", "--compact"]).compact is True
+    assert parser.parse_args(["homework", "--days", "14"]).days == 14
+    assert parser.parse_args(["announcements", "--limit", "5"]).limit == 5
+    assert parser.parse_args(["wipe", "--yes", "--remove-downloads"]).remove_downloads is True
+    assert parser.parse_args(["classroom", "login"]).client_secrets is None

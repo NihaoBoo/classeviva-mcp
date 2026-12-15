@@ -24,7 +24,15 @@ SCOPES = (
     "https://www.googleapis.com/auth/classroom.courses.readonly",
     "https://www.googleapis.com/auth/classroom.coursework.me.readonly",
     "https://www.googleapis.com/auth/classroom.courseworkmaterials.readonly",
+    "https://www.googleapis.com/auth/classroom.announcements.readonly",
 )
+_REQUIRED_SCOPES = frozenset(SCOPES[:3])
+_ALLOWED_SCOPES = frozenset(SCOPES)
+_SCOPE_ALIASES = {
+    "https://www.googleapis.com/auth/classroom.student-submissions.me.readonly": (
+        "https://www.googleapis.com/auth/classroom.coursework.me.readonly"
+    ),
+}
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
@@ -148,7 +156,10 @@ def _scope_allowed(data: dict[str, Any], *, required: bool = False) -> bool:
     scopes = data.get("scope")
     if scopes is None:
         return not required
-    return isinstance(scopes, str) and set(scopes.split()) == set(SCOPES)
+    if not isinstance(scopes, str):
+        return False
+    normalized = {_SCOPE_ALIASES.get(s, s) for s in scopes.split()}
+    return _REQUIRED_SCOPES <= normalized <= _ALLOWED_SCOPES
 
 
 async def connect(store: CredentialStore, path: Path) -> None:

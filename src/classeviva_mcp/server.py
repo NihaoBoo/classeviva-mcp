@@ -21,7 +21,12 @@ except ImportError:  # pragma: no cover
 
 from classeviva_mcp.attachments import MIME_TYPES, AttachmentHandoff, render_pdf_page, safe_filename
 from classeviva_mcp.classroom_auth import ClassroomAuthError, ClassroomTokens
-from classeviva_mcp.classroom_ical import ClassroomFetchResult, fetch_classroom_materials, fetch_classroom_tasks
+from classeviva_mcp.classroom_ical import (
+    ClassroomFetchResult,
+    fetch_classroom_announcements,
+    fetch_classroom_materials,
+    fetch_classroom_tasks,
+)
 from classeviva_mcp.client import ClasseVivaError, SpaggiariClient, validate_file_id
 from classeviva_mcp.credentials import CredentialStore
 from classeviva_mcp.models import (
@@ -1012,6 +1017,31 @@ async def search_materials(
     return _material_page(matches, warnings, cursor, limit)
 
 
+async def get_classroom_announcements(
+    query: str = "", limit: int = 10, cursor: str = "",
+) -> dict[str, Any]:
+    """Legge gli annunci testuali pubblicati dai docenti nello Stream di Google Classroom."""
+    _ensure_writable()
+    try:
+        generation = _store.classroom_generation()
+        token = await _classroom_tokens.access_token(_store)
+        if not token:
+            return {
+                "items": [],
+                "warnings": ["Google Classroom: gli annunci richiedono `classeviva-mcp classroom login`."],
+            }
+        items, warnings = await fetch_classroom_announcements(token, query=query)
+        if generation != _store.classroom_generation():
+            return {"items": [], "warnings": ["Google Classroom: configurazione cambiata; ripeti la richiesta."]}
+    except ClassroomAuthError as exc:
+        return {"items": [], "warnings": [str(exc)]}
+    except Exception:
+        return {"items": [], "warnings": ["Google Classroom: annunci non verificati."]}
+    bounded = max(1, min(int(limit or 10), 20))
+    page, more = _page(items, cursor, bounded)
+    return {"items": page, **more, **({"warnings": warnings} if warnings else {})}
+
+
 def _didactics_text(raw_bytes: bytes, filename: str) -> dict[str, Any]:
     try:
         text = extract_attachment_text(raw_bytes, file_name=filename)
@@ -1878,6 +1908,7 @@ if not READ_ONLY_MODE:
     mcp.tool()(get_snapshot)
     mcp.tool()(list_didactics)
     mcp.tool()(search_materials)
+    mcp.tool()(get_classroom_announcements)
     mcp.tool()(download_didactics_item)
     mcp.tool()(read_didactics_item)
     mcp.tool(structured_output=False)(prepare_attachment)

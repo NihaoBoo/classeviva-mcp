@@ -7,13 +7,14 @@ import json
 import os
 import shutil
 import sys
+import webbrowser
 from pathlib import Path
 
-from classeviva_mcp import __version__
+from classeviva_mcp import __version__, server
 from classeviva_mcp.classroom_auth import ClassroomAuthError, connect, disconnect
 from classeviva_mcp.classroom_ical import validate_ical_url
 from classeviva_mcp.client import ClasseVivaAuthError, ClasseVivaError, SpaggiariClient
-from classeviva_mcp.credentials import CredentialStore, StoredCredentials
+from classeviva_mcp.credentials import CredentialStore, StoredCredentials, find_google_desktop_secret_files
 from classeviva_mcp.network import detected_proxy, tls_backend_label
 from classeviva_mcp.server import _normalize_class_code, mcp
 
@@ -422,20 +423,56 @@ def _warn_google_revocation(revoked: bool) -> None:
 
 async def _cmd_classroom(args: argparse.Namespace) -> int:
     store = CredentialStore()
+    if args.classroom_command == "setup":
+        urls = (
+            "https://console.cloud.google.com/apis/library/classroom.googleapis.com",
+            "https://console.cloud.google.com/auth/overview",
+        )
+        print("Configurazione rapida Google Classroom (1 sola volta):")
+        print("1) Abilita 'Google Classroom API' in Google Cloud Console.")
+        print("2) In 'Google Auth Platform -> Panoramica' scegli 'Interno' (se consentito) oppure 'Esterno' + il tuo account in 'Utenti di test'.")
+        print("3) In 'Client -> Crea client' scegli 'App desktop' e clicca 'Scarica JSON'.")
+        print("4) Poi esegui: classeviva-mcp classroom login --shred-file")
+        if not getattr(args, "no_open", False):
+            for u in urls:
+                webbrowser.open(u)
+        return 0
     if args.classroom_command == "login":
         if not sys.stdin.isatty():
             print("Esegui `classroom login` in un terminale sul PC con il browser.", file=sys.stderr)
             return 1
+        secret_path: Path | None = args.client_secrets
+        if secret_path is None:
+            found = find_google_desktop_secret_files()
+            if not found:
+                print(
+                    "[ERRORE] Nessun file client_secret*.json trovato in Download.\n"
+                    "Esegui `classeviva-mcp classroom setup` per crearlo, oppure passa `--client-secrets <percorso>`.",
+                    file=sys.stderr,
+                )
+                return 1
+            secret_path = found[0]
+            print(f"Trovato file OAuth nei Download: {secret_path.name}")
         print("Si apre Google nel browser: scegli il tuo account scolastico.")
         try:
-            await connect(store, args.client_secrets)
+            await connect(store, secret_path)
         except ClassroomAuthError as exc:
             print(f"[ERRORE] {exc}", file=sys.stderr)
             return 1
         except Exception:
             print("[ERRORE] Google non collegato: controlla il browser e l'archivio sicuro del sistema.", file=sys.stderr)
             return 1
-        print("Google Classroom collegato in sola lettura.")
+        print("Google Classroom collegato in sola lettura (inclusi annunci dello Stream).")
+        should_shred = bool(getattr(args, "shred_file", False))
+        if not should_shred and not getattr(args, "keep_file", False):
+            ans = input("Eliminare il file JSON dai Download ora che e salvato nel Keyring? [S/n]: ").strip().lower()
+            should_shred = ans in ("", "s", "si", "y", "yes")
+        if should_shred:
+            try:
+                secret_path.unlink(missing_ok=True)
+                print(f"File locale rimosso: {secret_path.name}")
+            except OSError:
+                print(f"[AVVISO] Impossibile rimuovere {secret_path.name}; eliminalo manualmente.", file=sys.stderr)
         return 0
     try:
         revoked = await disconnect(store)
@@ -446,6 +483,87 @@ async def _cmd_classroom(args: argparse.Namespace) -> int:
     print("Rimuovi manualmente CLASSROOM_ICAL_URL e GOOGLE_ACCESS_TOKEN se configurate.")
     _warn_google_revocation(revoked)
     return 0 if revoked else 1
+
+
+async def _cmd_wipe(args: argparse.Namespace) -> int:
+    if not args.yes:
+        if not sys.stdin.isatty():
+            print("Usa `classeviva-mcp wipe --yes` in modalita non interattiva.", file=sys.stderr)
+            return 2
+        ans = input("Rimuovere TUTTE le credenziali, sessioni, cache locali e token Classroom da questo PC? [s/N]: ").strip().lower()
+        if ans not in ("s", "si", "y", "yes"):
+            print("Operazione annullata.")
+            return 1
+    store = CredentialStore()
+    revoked = False
+    try:
+        revoked = await disconnect(store, purge_all=True)
+    except Exception:
+        revoked = False
+    report = store.wipe_all()
+    removed_dl = 0
+    if args.remove_downloads:
+        for f in find_google_desktop_secret_files():
+            try:
+                f.unlink(missing_ok=True)
+                removed_dl += 1
+            except OSError:
+                report["errors"].append(f.name)
+    set_env = [
+        name for name in (
+            "CLASSEVIVA_USER", "CLASSEVIVA_PASSWORD", "CLASSROOM_ICAL_URL",
+            "GOOGLE_ACCESS_TOKEN", "CLASSEVIVA_MCP_TOKEN",
+        )
+        if os.environ.get(name, "").strip()
+    ]
+    rev_label = "ok" if revoked else "non confermata (controlla account Google)"
+    print(
+        f"[OK] Keyring: {report['keyring_remaining']} voci residue | "
+        f"Cartella dati rimossa: {report['data_dir_removed']} | "
+        f"Revoca Google: {rev_label}"
+        + (f" | JSON Download rimossi: {removed_dl}" if args.remove_downloads else "")
+    )
+    if set_env:
+        print(f"[AVVISO] Variabili d'ambiente ancora presenti nella shell (rimuovile a mano): {', '.join(set_env)}", file=sys.stderr)
+    if report["errors"]:
+        print(f"[ERRORE] Residui non rimossi: {', '.join(report['errors'])}", file=sys.stderr)
+        return 1
+    return 0 if report["keyring_remaining"] == 0 and report["data_dir_removed"] else 1
+
+
+async def _cmd_cli_tool(args: argparse.Namespace) -> int:
+    cmd = args.command
+    if cmd == "today":
+        data = await server.get_today_context(include_timetable=args.timetable)
+    elif cmd == "agenda":
+        data = await server.get_agenda(start_date=args.start, end_date=args.end, kind=args.kind)
+    elif cmd == "homework":
+        data = await server.get_homework(
+            days_ahead=args.days, start_date=args.start, end_date=args.end,
+            limit=args.limit, include_details=args.details,
+        )
+    elif cmd == "lessons":
+        data = await server.get_lessons(start_date=args.start, end_date=args.end, subject=args.subject)
+    elif cmd == "grades":
+        data = await server.get_grades(subject=args.subject, period=args.period)
+    elif cmd == "absences":
+        data = await server.get_absences()
+    elif cmd == "notices":
+        data = await server.list_notices(query=args.query, unread_only=args.unread, limit=args.limit)
+    elif cmd == "materials":
+        data = await server.search_materials(query=args.query, source=args.source, limit=args.limit)
+    elif cmd == "announcements":
+        data = await server.get_classroom_announcements(query=args.query, limit=args.limit)
+    elif cmd == "snapshot":
+        data = await server.get_snapshot(days_ahead=args.days)
+    else:
+        print(f"Comando sconosciuto: {cmd}", file=sys.stderr)
+        return 2
+    if args.compact:
+        print(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    else:
+        print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0
 
 
 async def _cmd_logout(args: argparse.Namespace) -> int:
@@ -594,10 +712,10 @@ def _cmd_remote_revoke(args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> None:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="classeviva-mcp",
-        description="Server MCP per Spaggiari ClasseViva e Google Classroom",
+        description="Server MCP e CLI per Spaggiari ClasseViva e Google Classroom",
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     sub = parser.add_subparsers(dest="command")
@@ -657,11 +775,74 @@ def main() -> None:
         action="store_true",
         help="Rimuovi anche contesto, cache di file e configurazione remota gestita",
     )
+
+    wipe = sub.add_parser("wipe", help="Cancella OGNI traccia locale e voce Keyring (ideale per PC pubblici)")
+    wipe.add_argument("--yes", "-y", action="store_true", help="Non chiedere conferma")
+    wipe.add_argument("--remove-downloads", action="store_true", help="Elimina anche i file client_secret*.json dai Download")
+
     classroom = sub.add_parser("classroom", help="Collega o scollega Google Classroom")
     classroom_sub = classroom.add_subparsers(dest="classroom_command", required=True)
+    classroom_setup = classroom_sub.add_parser("setup", help="Istruzioni rapide e apertura Cloud Console per creare il JSON Desktop")
+    classroom_setup.add_argument("--no-open", action="store_true", help="Stampa solo i passi senza aprire il browser")
     classroom_login = classroom_sub.add_parser("login", help="Autorizza Google nel browser locale con OAuth e PKCE")
-    classroom_login.add_argument("--client-secrets", required=True, type=Path, help="Percorso al JSON Google Desktop app")
+    classroom_login.add_argument("--client-secrets", required=False, default=None, type=Path, help="Percorso al JSON Google Desktop app (opzionale: auto-cerca in Download)")
+    classroom_login.add_argument("--shred-file", action="store_true", help="Elimina automaticamente il file JSON dopo aver salvato il grant nel Keyring")
+    classroom_login.add_argument("--keep-file", action="store_true", help="Conserva il file JSON senza chiedere")
     classroom_sub.add_parser("logout", help="Rimuove le credenziali Classroom e revoca l'autorizzazione Google gestita")
+
+    # Agent & Human CLI commands (JSON output; zero bloat)
+    p_today = sub.add_parser("today", help="Contesto odierno, materie e orario scolastico")
+    p_today.add_argument("--timetable", action="store_true", help="Includi l'orario settimanale completo")
+    p_today.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_agenda = sub.add_parser("agenda", help="Eventi agenda (compiti, verifiche, annotazioni)")
+    p_agenda.add_argument("--start", default="", help="Data inizio YYYY-MM-DD")
+    p_agenda.add_argument("--end", default="", help="Data fine YYYY-MM-DD")
+    p_agenda.add_argument("--kind", default="all", help="all, exam, homework, note")
+    p_agenda.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_hw = sub.add_parser("homework", help="Compiti e verifiche ClasseViva + Classroom")
+    p_hw.add_argument("--days", type=int, default=7, help="Giorni futuri (default 7)")
+    p_hw.add_argument("--start", default="", help="Data inizio YYYY-MM-DD")
+    p_hw.add_argument("--end", default="", help="Data fine YYYY-MM-DD")
+    p_hw.add_argument("--limit", type=int, default=20, help="Numero massimo risultati")
+    p_hw.add_argument("--details", action="store_true", help="Includi istruzioni complete")
+    p_hw.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_les = sub.add_parser("lessons", help="Lezioni svolte e argomenti spiegati")
+    p_les.add_argument("--subject", default="", help="Filtro materia")
+    p_les.add_argument("--start", default="", help="Data inizio YYYY-MM-DD")
+    p_les.add_argument("--end", default="", help="Data fine YYYY-MM-DD")
+    p_les.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_gr = sub.add_parser("grades", help="Voti e medie per materia")
+    p_gr.add_argument("--subject", default="", help="Filtro materia")
+    p_gr.add_argument("--period", default="", help="Filtro periodo")
+    p_gr.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_abs = sub.add_parser("absences", help="Assenze, ritardi e uscite")
+    p_abs.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_not = sub.add_parser("notices", help="Circolari in bacheca (sola lettura)")
+    p_not.add_argument("--query", default="", help="Filtro testo/classe")
+    p_not.add_argument("--unread", action="store_true", help="Solo circolari non viste")
+    p_not.add_argument("--limit", type=int, default=10, help="Numero massimo risultati")
+    p_not.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_mat = sub.add_parser("materials", help="Materiali didattici ClasseViva e Classroom")
+    p_mat.add_argument("--query", default="", help="Filtro titolo/materia")
+    p_mat.add_argument("--source", default="all", choices=("all", "classeviva", "classroom"), help="Origine")
+    p_mat.add_argument("--limit", type=int, default=10, help="Numero massimo risultati")
+    p_mat.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_ann = sub.add_parser("announcements", help="Annunci testuali nello Stream di Google Classroom")
+    p_ann.add_argument("--query", default="", help="Filtro testo/materia")
+    p_ann.add_argument("--limit", type=int, default=10, help="Numero massimo risultati")
+    p_ann.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
+
+    p_snap = sub.add_parser("snapshot", help="Snapshot completo dello studente")
+    p_snap.add_argument("--days", type=int, default=7, help="Giorni futuri (default 7)")
+    p_snap.add_argument("--compact", action="store_true", help="Output JSON compatto su una riga")
 
     serve = sub.add_parser(
         "serve", help="Avvia il server MCP su trasporto stdio (default) o streamable-http"
@@ -722,8 +903,12 @@ def main() -> None:
     remote_setup.add_argument("--port", type=int, default=8765, help="Porta usata negli esempi (default 8765)")
 
     sub.add_parser("remote-revoke", help="Scollega tutte le app remote (OAuth e token bearer)")
+    return parser
 
-    args = parser.parse_args()
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
 
     if args.command not in (None, "serve"):
         # Windows consoles/pipes may use a legacy code page: never crash on output.
@@ -732,6 +917,11 @@ def main() -> None:
                 stream.reconfigure(errors="replace")  # type: ignore[union-attr]
             except (AttributeError, ValueError):
                 pass
+
+    cli_tools = {
+        "today", "agenda", "homework", "lessons", "grades",
+        "absences", "notices", "materials", "announcements", "snapshot",
+    }
 
     if args.command == "login":
         sys.exit(asyncio.run(_cmd_login(args)))
@@ -743,8 +933,12 @@ def main() -> None:
         sys.exit(_cmd_set_classroom_url(args))
     elif args.command == "logout":
         sys.exit(asyncio.run(_cmd_logout(args)))
+    elif args.command == "wipe":
+        sys.exit(asyncio.run(_cmd_wipe(args)))
     elif args.command == "classroom":
         sys.exit(asyncio.run(_cmd_classroom(args)))
+    elif args.command in cli_tools:
+        sys.exit(asyncio.run(_cmd_cli_tool(args)))
     elif args.command == "serve":
         sys.exit(_cmd_serve(args))
     elif args.command == "remote-setup":
