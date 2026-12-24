@@ -1,4 +1,4 @@
-name: Move stable tag
+name: Move stable branch
 
 on:
   release:
@@ -36,7 +36,7 @@ jobs:
 
           # Only the repository owner may trigger a manual re-point of stable.
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$ACTOR" != "$REPO_OWNER" ]; then
-            echo "::error::Only $REPO_OWNER can move the stable tag manually."
+            echo "::error::Only $REPO_OWNER can move the stable branch manually."
             exit 1
           fi
 
@@ -69,13 +69,10 @@ jobs:
 
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-      - name: Move stable tag
+      - name: Move stable branch
         env:
           TAG: ${{ steps.resolve.outputs.tag }}
         run: |
           set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           COMMIT=$(git rev-list -n 1 "refs/tags/$TAG^{commit}")
-          git tag -f -a stable -m "Latest stable release: $TAG" "$COMMIT"
-          git push origin refs/tags/stable --force
+          git push origin "$COMMIT:refs/heads/stable" --force
